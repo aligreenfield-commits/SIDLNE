@@ -1,0 +1,39 @@
+# Updates the Promotional Text (the line at the top of the App Store page) on the live
+# version, from appstore/listing.json "promotionalText". Apple allows this any time,
+# with no App Review and no app update. Run from Actions > Promotional Text > Run workflow.
+
+name: Promotional Text
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: appstore
+  cancel-in-progress: false
+
+jobs:
+  promo:
+    runs-on: ubuntu-latest
+    environment: NEW KEYS
+    env:
+      ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID || vars.APP_STORE_CONNECT_KEY_ID }}
+      DEFAULT_ASC_KEY_ID: T66KX7L8H8
+      ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID || vars.APP_STORE_CONNECT_ISSUER_ID }}
+      ASC_KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update the Promotional Text
+        run: |
+          set -euo pipefail
+          ASC_KEY_ID="$(printf '%s' "$ASC_KEY_ID" | tr -d '[:space:]')"
+          [[ "$ASC_KEY_ID" =~ ^[A-Z0-9]{10}$ ]] || ASC_KEY_ID="$DEFAULT_ASC_KEY_ID"
+          KEY_BODY="$(printf '%s' "$ASC_KEY" | sed '/-----/d' | tr -d '[:space:]')"
+          [ "${#KEY_BODY}" -ge 100 ] || { echo "::error::APP_STORE_CONNECT_KEY is missing."; exit 1; }
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          printf -- '-----BEGIN PRIVATE KEY-----\n%s\n-----END PRIVATE KEY-----\n' "$(printf '%s' "$KEY_BODY" | fold -w 64)" > "$KEY_PATH"
+          ASC_ISSUER_ID="$(printf '%s' "$ASC_ISSUER_ID" | tr -d '[:space:]')"
+          ruby .github/scripts/asc-check.rb "$KEY_PATH" "$ASC_KEY_ID" "$ASC_ISSUER_ID" > /dev/null
+          ruby .github/scripts/asc-promo.rb "$KEY_PATH" "$ASC_KEY_ID" "$(< "$KEY_PATH.issuer")"
