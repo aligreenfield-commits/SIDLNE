@@ -1,0 +1,65 @@
+# Weekly SIDLNE download numbers from App Store Connect.
+#
+# Every Monday morning it counts last week's new downloads, re-downloads and updates,
+# and posts them as a comment on the "Weekly downloads" issue. GitHub emails you each
+# comment, so the summary lands in your inbox. Run it any time from Actions >
+# Weekly downloads > Run workflow.
+#
+# Uses the App Store Connect key from ios.yml, plus one more setting:
+#   ASC_VENDOR_NUMBER   Actions variable (not a secret): the number at the top left of
+#                       App Store Connect > Payments and Financial Reports.
+
+name: Weekly downloads
+
+on:
+  schedule:
+    - cron: "47 13 * * 1" # Mondays, 8:47 AM Eastern
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: downloads
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    environment: NEW KEYS
+    env:
+      ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID || vars.APP_STORE_CONNECT_KEY_ID }}
+      DEFAULT_ASC_KEY_ID: T66KX7L8H8
+      ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID || vars.APP_STORE_CONNECT_ISSUER_ID }}
+      ASC_KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+      ASC_VENDOR_NUMBER: ${{ vars.ASC_VENDOR_NUMBER || secrets.ASC_VENDOR_NUMBER }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Count downloads
+        run: |
+          set -euo pipefail
+          ASC_KEY_ID="$(printf '%s' "$ASC_KEY_ID" | tr -d '[:space:]')"
+          [[ "$ASC_KEY_ID" =~ ^[A-Z0-9]{10}$ ]] || ASC_KEY_ID="$DEFAULT_ASC_KEY_ID"
+          KEY_BODY="$(printf '%s' "$ASC_KEY" | sed '/-----/d' | tr -d '[:space:]')"
+          [ "${#KEY_BODY}" -ge 100 ] || { echo "::error::APP_STORE_CONNECT_KEY is missing."; exit 1; }
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          printf -- '-----BEGIN PRIVATE KEY-----\n%s\n-----END PRIVATE KEY-----\n' "$(printf '%s' "$KEY_BODY" | fold -w 64)" > "$KEY_PATH"
+          ASC_ISSUER_ID="$(printf '%s' "$ASC_ISSUER_ID" | tr -d '[:space:]')"
+          ruby .github/scripts/asc-check.rb "$KEY_PATH" "$ASC_KEY_ID" "$ASC_ISSUER_ID" > /dev/null
+          ruby .github/scripts/asc-downloads.rb "$KEY_PATH" "$ASC_KEY_ID" "$(< "$KEY_PATH.issuer")" "$ASC_VENDOR_NUMBER" summary.md
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Post to the Weekly downloads issue
+        run: |
+          set -euo pipefail
+          title="Weekly downloads"
+          num="$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+            --jq "map(select(.title == \"$title\" and (.pull_request | not)))[0].number // empty")"
+          if [ -z "$num" ]; then
+            num="$(gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" \
+              -f body="Every Monday the Weekly downloads workflow adds SIDLNE's download numbers here. GitHub emails you each update." --jq .number)"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/issues/$num/comments" -F body=@summary.md --jq .html_url
