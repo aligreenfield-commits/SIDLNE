@@ -1,0 +1,51 @@
+# Tidies the TestFlight builds list in App Store Connect.
+#
+# Expires every old build except the one live on the App Store, any build attached to a
+# version being prepared or in review, and the newest build. Testers lose access to the
+# expired builds; customers on the App Store see no change. Runs on the 1st of each
+# month, or any time from Actions > TestFlight cleanup > Run workflow (leave "dry run"
+# on to only see what it would do).
+
+name: TestFlight cleanup
+
+on:
+  schedule:
+    - cron: "23 15 1 * *" # 1st of the month, 10:23 AM Eastern
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only list what would be expired (changes nothing)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: appstore
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    environment: NEW KEYS
+    env:
+      ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID || vars.APP_STORE_CONNECT_KEY_ID }}
+      DEFAULT_ASC_KEY_ID: T66KX7L8H8
+      ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID || vars.APP_STORE_CONNECT_ISSUER_ID }}
+      ASC_KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+      DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Expire old TestFlight builds
+        run: |
+          set -euo pipefail
+          ASC_KEY_ID="$(printf '%s' "$ASC_KEY_ID" | tr -d '[:space:]')"
+          [[ "$ASC_KEY_ID" =~ ^[A-Z0-9]{10}$ ]] || ASC_KEY_ID="$DEFAULT_ASC_KEY_ID"
+          KEY_BODY="$(printf '%s' "$ASC_KEY" | sed '/-----/d' | tr -d '[:space:]')"
+          [ "${#KEY_BODY}" -ge 100 ] || { echo "::error::APP_STORE_CONNECT_KEY is missing."; exit 1; }
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          printf -- '-----BEGIN PRIVATE KEY-----\n%s\n-----END PRIVATE KEY-----\n' "$(printf '%s' "$KEY_BODY" | fold -w 64)" > "$KEY_PATH"
+          ASC_ISSUER_ID="$(printf '%s' "$ASC_ISSUER_ID" | tr -d '[:space:]')"
+          ruby .github/scripts/asc-check.rb "$KEY_PATH" "$ASC_KEY_ID" "$ASC_ISSUER_ID" > /dev/null
+          ruby .github/scripts/asc-expire-builds.rb "$KEY_PATH" "$ASC_KEY_ID" "$(< "$KEY_PATH.issuer")" "$DRY_RUN"
